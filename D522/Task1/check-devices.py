@@ -2,19 +2,64 @@
 # Task 1 - B2
 
 import csv
+import logging
 import os
+import re
 import subprocess
 import paramiko
 
+# Keep paramiko's internal tracebacks out of the terminal output
+logging.getLogger("paramiko").setLevel(logging.CRITICAL)
+
 CSV_FILE = "network-device-list.csv"
-EXPECTED_DNS = "10.10.10.10"
-ROGUE_DNS = "8.8.8.8"
+APPROVED_DNS = ("10.10.10.10", "10.10.10.20")
+ROUTER_NAME = "ROUTER1"
+LEASES_CMD = "/opt/vyatta/bin/vyatta-op-cmd-wrapper show dhcp server leases"
+NO_DNS_CHECK = ("SMTP", "ROUTER1")
+IPV4 = r"\d+\.\d+\.\d+\.\d+"
 
 def read_devices(csv_path):
     with open(csv_path, newline="") as f:
         return list(csv.DictReader(f))
+
+def open_ssh(ip, username, password):
+    client = paramiko.SSHClient()
+    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    client.connect(
+        hostname=ip,
+        port=22,
+        username=username,
+        password=password,
+        timeout=10,
+        banner_timeout=10,
+        auth_timeout=10,
+        look_for_keys=False,
+        allow_agent=False,
+    )
+    return client
+
+def run_command(client, command):
+    _, stdout, _ = client.exec_command(command)
+    return stdout.read().decode().strip()
+
+def get_dhcp_leases(router):
+    leases = {}
+    try:
+        client = open_ssh(router["Device Address"], router["Username"], router["Password"])
+        output = run_command(client, LEASES_CMD)
+        client.close()
+    except Exception as e:
+        print(f"[WARNING] Could not read DHCP leases from {router['Device Name']}: {type(e).__name__}")
+        return leases
+
+    for line in output.splitlines():
+        parts = line.split()
+        if parts and re.fullmatch(IPV4, parts[0]):
+            leases[parts[-2].lower()] = parts[0]
+    return leases
+
 def ping_device(ip):
-    if ip in ("DHCP", "None"):
+    if not ip or ip in ("DHCP", "None"):
         return None
     result = subprocess.run(
         ["ping", "-c", "1", "-W", "2", ip],
@@ -23,48 +68,85 @@ def ping_device(ip):
     )
     return result.returncode == 0
 
-def get_dns_via_ssh(ip, port, username, password):
+def get_dns_servers(ip, username, password):
     try:
-        client = paramiko.SSHClient()
-        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        client.connect(hostname=ip, port=22, username=username, password=password, timeout=10)
-        _, stdout, _ = client.exec_command("grep '^nameserver' /etc/resolv.conf")
-        dns_lines = stdout.read().decode().strip()
-        client.close()
-        return dns_lines if dns_lines else "No nameserver entry can be found"
+        client = open_ssh(ip, username, password)
     except Exception as e:
-        return f"SSH error occurred: {e}"
+        return None, f"SSH failed ({type(e).__name__})"
+
+    output = run_command(client, "resolvectl status 2>/dev/null | grep -E '^ *DNS Servers:'")
+    if not output:
+        output = run_command(client, "grep '^nameserver' /etc/resolv.conf")
+    client.close()
+
+    servers = []
+    for address in re.findall(IPV4, output):
+        if not address.startswith("127.") and address not in servers:
+            servers.append(address)
+    return servers, None
+
+def classify_dns(servers):
+    if not servers:
+        return "UNKNOWN"
+    if all(server in APPROVED_DNS for server in servers):
+        return "OK"
+    return "ROGUE"
 
 def main():
     script_dir = os.path.dirname(os.path.abspath(__file__))
     csv_path = os.path.join(script_dir, CSV_FILE)
     devices = read_devices(csv_path)
 
-    print(f"{'Device':<10}  {'IP':<18}  {'Ping':<8}  {'DNS Setting'}")
-    print("=" * 70)
+    router = next(d for d in devices if d["Device Name"] == ROUTER_NAME)
+    leases = get_dhcp_leases(router)
+
+    print(f"Approved DNS servers: {', '.join(APPROVED_DNS)}\n")
+    print(f"{'Device':<10} {'IP':<16} {'Ping':<8} {'DNS Servers':<28} {'DNS Status'}")
+    print("=" * 78)
+
+    rogue_devices = []
 
     for dev in devices:
         name = dev["Device Name"]
         ip = dev["Device Address"]
-        port = dev["Access Port"]
-        user = dev["Username"]
-        passwd = dev["Password"]
-        os_type = dev["OS"]
+        if ip == "DHCP":
+            ip = leases.get(name.lower())
 
         up = ping_device(ip)
         if up is None:
-            status = "UNKNOWN"
+            ping_status = "UNKNOWN"
         elif up:
-            status = "UP"
+            ping_status = "UP"
         else:
-            status = "DOWN"
+            ping_status = "DOWN"
 
-        if up and os_type == "Ubuntu" and user != "none":
-            dns = get_dns_via_ssh(ip, port, user, passwd)
+        can_check = (
+            dev["OS"] == "Ubuntu"
+            and dev["Username"] != "none"
+            and name not in NO_DNS_CHECK
+        )
+
+        if not can_check:
+            dns_text, dns_status = "N/A", "EXCLUDED"
+        elif not up:
+            dns_text, dns_status = "N/A", "HOST NOT REACHABLE"
         else:
-            dns = "N/A"
+            servers, error = get_dns_servers(ip, dev["Username"], dev["Password"])
+            if error:
+                dns_text, dns_status = error, "UNKNOWN"
+            else:
+                dns_text = ", ".join(servers) if servers else "none found"
+                dns_status = classify_dns(servers)
+                if dns_status == "ROGUE":
+                    rogue_devices.append(name)
 
-        print(f"{name:<10} {ip:<18} {status:<8} {dns}")
+        print(f"{name:<10} {str(ip or 'None'):<16} {ping_status:<8} {dns_text:<28} {dns_status}")
+
+    print("=" * 78)
+    if rogue_devices:
+        print(f"Devices using an unapproved DNS server: {', '.join(rogue_devices)}")
+    else:
+        print("No devices are using an unapproved DNS server.")
 
 if __name__ == "__main__":
     main()
