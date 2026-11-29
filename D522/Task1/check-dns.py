@@ -7,7 +7,7 @@ import paramiko
 
 CSV_FILE = "network-device-list.csv"
 DNS_DEVICES = ("DNS1", "DNS2")
-DNS_SERVICE = "bind9"
+DNS_SERVICE = "named"
 
 def read_devices(csv_path):
     with open(csv_path, newline="") as f:
