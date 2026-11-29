@@ -18,7 +18,7 @@ APPROVED_DNS = ("10.10.10.10", "10.10.10.20")
 ROUTER_NAME = "ROUTER1"
 LEASES_CMD = "/opt/vyatta/bin/vyatta-op-cmd-wrapper show dhcp server leases"
 NO_CHANGES = ("SMTP", "ROUTER1")
-VYOS_DNS_CMD = "/opt/vyatta/bin/vyatta-op-cmd-wrapper show configuration commands | grep '^set system name-server'"
+VYOS_DNS_CMD = "/opt/vyatta/bin/vyatta-op-cmd-wrapper show configuration commands | grep -o \"name-server '[0-9.]*'\""
 IPV4 = r"\d+\.\d+\.\d+\.\d+"
 
 def read_devices(csv_path):
@@ -104,6 +104,13 @@ def classify_dns(servers):
         return "OK"
     return "ROGUE"
 
+def tcp_port_open(host, port, timeout=3):
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout):
+            return True
+    except (OSError, ValueError):
+        return False
+
 def console_port_open(port):
     try:
         with socket.create_connection(("127.0.0.1", int(port)), timeout=3):
@@ -154,7 +161,13 @@ def main():
         else:
             servers, error = get_dns_servers(ip, dev["Username"], dev["Password"], dev["OS"])
             if error:
-                dns_text, dns_status = "N/A", "SSH UNAVAILABLE"
+                ssh_open = tcp_port_open(ip, 22)
+                smtp_open = tcp_port_open(ip, 25)
+                dns_text = "N/A"
+                dns_status = (
+                    f"NO SSH (port 22 {'open' if ssh_open else 'closed'}, "
+                    f"SMTP 25 {'open' if smtp_open else 'closed'})"
+                )
             else:
                 dns_text = ", ".join(servers) if servers else "none configured"
                 dns_status = classify_dns(servers)
