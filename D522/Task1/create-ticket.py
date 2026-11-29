@@ -29,21 +29,20 @@ def get_device_status(ip):
 
 def create_ticket(device):
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    # The API only stores title, description and status, so the device details go in the text
     payload = {
-        "title": f"DNS Compromise - {device['Device Name']}",
-        "device_id": device["Device ID"],
-        "device_name": device["Device Name"],
-        "ip_address": device["Device Address"],
-        "device_status": device["Device Status"],
-        "issue_type": ISSUE_TYPE,
-        "service": ISSUE_SERVICE,
+        "title": f"{ISSUE_TYPE} - {device['Device Name']} ({device['Device Status']})",
         "description": (
-            f"Device '{device['Device Name']}' with {device['Device Address']} "
-            f"has been identified as being compromised."
-            f"Unauthorized DNS configuration has been detected. Immediate remediation required."
+            f"Issue Type: {ISSUE_TYPE}\n"
+            f"Service: {ISSUE_SERVICE}\n"
+            f"Device ID: {device['Device ID']}\n"
+            f"Device Name: {device['Device Name']}\n"
+            f"IP Address: {device['Device Address']}\n"
+            f"Device Status: {device['Device Status']}\n"
+            f"Detected: {timestamp}\n"
+            f"Unauthorized DNS configuration has been detected. Immediate remediation required. "
             f"Please contact CISO and Incident Response Team."
         ),
-        "timestamp": timestamp,
         "status": "open",
     }
 
