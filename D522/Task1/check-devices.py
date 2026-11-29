@@ -5,6 +5,7 @@ import csv
 import logging
 import os
 import re
+import socket
 import subprocess
 import paramiko
 
@@ -17,7 +18,7 @@ APPROVED_DNS = ("10.10.10.10", "10.10.10.20")
 ROUTER_NAME = "ROUTER1"
 LEASES_CMD = "/opt/vyatta/bin/vyatta-op-cmd-wrapper show dhcp server leases"
 NO_CHANGES = ("SMTP", "ROUTER1")
-VYOS_DNS_CMD = "/opt/vyatta/bin/vyatta-op-cmd-wrapper show configuration commands | grep name-server"
+VYOS_DNS_CMD = "/opt/vyatta/bin/vyatta-op-cmd-wrapper show configuration commands | grep '^set system name-server'"
 IPV4 = r"\d+\.\d+\.\d+\.\d+"
 
 def read_devices(csv_path):
@@ -103,6 +104,13 @@ def classify_dns(servers):
         return "OK"
     return "ROGUE"
 
+def console_port_open(port):
+    try:
+        with socket.create_connection(("127.0.0.1", int(port)), timeout=3):
+            return True
+    except (OSError, ValueError):
+        return False
+
 def main():
     script_dir = os.path.dirname(os.path.abspath(__file__))
     csv_path = os.path.join(script_dir, CSV_FILE)
@@ -134,7 +142,11 @@ def main():
         if dev["Device Address"] == "DHCP" and not ip:
             dns_text, dns_status = "N/A", "NO LEASE FOUND"
         elif up is None:
-            dns_text, dns_status = "N/A", "NO IP ADDRESS"
+            if console_port_open(dev["Access Port"]):
+                ping_status = "CONSOLE UP"
+            else:
+                ping_status = "CONSOLE DOWN"
+            dns_text, dns_status = "N/A", "SWITCH - NO DNS"
         elif dev["Username"] == "none":
             dns_text, dns_status = "N/A", "NO LOGIN"
         elif not up:
