@@ -7,6 +7,7 @@ import os
 import re
 import socket
 import subprocess
+import time
 import paramiko
 
 # Keep paramiko's internal tracebacks out of the terminal output
@@ -118,6 +119,44 @@ def console_port_open(port):
     except (OSError, ValueError):
         return False
 
+def read_console_output(sock, wait_for, timeout):
+    data = b""
+    sock.settimeout(1)
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            chunk = sock.recv(4096)
+        except socket.timeout:
+            chunk = b""
+        except OSError:
+            break
+        data += chunk
+        if wait_for in data.decode(errors="ignore"):
+            break
+    return data.decode(errors="ignore")
+
+def get_switch_dns(name, port):
+    prompt = f"{name}:/#"
+    try:
+        with socket.create_connection(("127.0.0.1", int(port)), timeout=3) as sock:
+            sock.sendall(b"\r\n")
+            read_console_output(sock, prompt, 8)
+            sock.sendall(b"cat /etc/resolv.conf\r\n")
+            output = read_console_output(sock, prompt, 8)
+    except (OSError, ValueError):
+        return None, "CONSOLE UNAVAILABLE"
+
+    if prompt not in output and "cat /etc/resolv.conf" not in output:
+        return None, "NO CONSOLE PROMPT"
+
+    servers = []
+    for line in output.splitlines():
+        if line.strip().startswith("nameserver"):
+            for address in re.findall(IPV4, line):
+                if not address.startswith("127.") and address not in servers:
+                    servers.append(address)
+    return servers, None
+
 def main():
     script_dir = os.path.dirname(os.path.abspath(__file__))
     csv_path = os.path.join(script_dir, CSV_FILE)
@@ -151,9 +190,15 @@ def main():
         elif up is None:
             if console_port_open(dev["Access Port"]):
                 ping_status = "CONSOLE UP"
+                servers, error = get_switch_dns(name, dev["Access Port"])
+                if error:
+                    dns_text, dns_status = "N/A", error
+                else:
+                    dns_text = ", ".join(servers) if servers else "none configured"
+                    dns_status = classify_dns(servers)
             else:
                 ping_status = "CONSOLE DOWN"
-            dns_text, dns_status = "N/A", "SWITCH - NO DNS"
+                dns_text, dns_status = "N/A", "CONSOLE UNAVAILABLE"
         elif dev["Username"] == "none":
             dns_text, dns_status = "N/A", "NO LOGIN"
         elif not up:
