@@ -205,9 +205,6 @@ def main():
             dns_text, dns_status = "N/A", "HOST NOT REACHABLE"
         else:
             servers, error = get_dns_servers(ip, dev["Username"], dev["Password"], dev["OS"])
-            if error and console_port_open(dev["Access Port"]):
-                # No SSH on this device (SMTP), so read DNS over its GNS3 console instead
-                servers, error = get_switch_dns(name, dev["Access Port"])
             if error:
                 ssh_open = tcp_port_open(ip, 22)
                 smtp_open = tcp_port_open(ip, 1025)
