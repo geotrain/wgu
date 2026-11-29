@@ -2,13 +2,21 @@
 # Task 2 - Part C4
 
 import csv
+import logging
 import os
+import re
 import smtplib
-import requests
-import paramiko
+import sys
+import time
 from datetime import datetime
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+
+import paramiko
+import requests
+
+# Keep paramiko's internal tracebacks out of the terminal output
+logging.getLogger("paramiko").setLevel(logging.CRITICAL)
 
 CSV_FILE = "network-devices.csv"
 EXPECTED_DNS = "10.10.10.10"
@@ -26,26 +34,61 @@ FROM_ADDR = "nms@my-company.local"
 TO_ADDR = "admin@my-company.local"
 API_TOKEN  = os.environ.get("HELPDESK_API_TOKEN")
 TICKET_URL = "http://helpdesk.d522.wgu.internal:5000/api/tickets"
+ROUTER_NAME = "ROUTER1"
+NO_CHANGES = ("SMTP", "ROUTER1")
+LEASES_CMD = "/opt/vyatta/bin/vyatta-op-cmd-wrapper show dhcp server leases"
+IPV4 = r"\d+\.\d+\.\d+\.\d+"
+SCAN_INTERVAL = 60  # seconds to wait between scans
 
 def read_devices(csv_path):
     with open(csv_path, newline="") as f:
         return list(csv.DictReader(f))
 
-def get_current_dns(device):
+def open_ssh(ip, username, password):
     client = paramiko.SSHClient()
     client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    client.connect(hostname=device["Device Address"], port=22, username=device["Username"], password=device["Password"], timeout=15)
+    client.connect(
+        hostname=ip,
+        port=22,
+        username=username,
+        password=password,
+        timeout=15,
+        banner_timeout=15,
+        auth_timeout=15,
+        look_for_keys=False,
+        allow_agent=False,
+    )
+    return client
+
+def get_dhcp_leases(router):
+    leases = {}
+    try:
+        client = open_ssh(router["Device Address"], router["Username"], router["Password"])
+        _, stdout, _ = client.exec_command(LEASES_CMD)
+        output = stdout.read().decode().strip()
+        client.close()
+    except Exception as e:
+        print(f"[WARNING] Could not read DHCP leases from {router['Device Name']}: {type(e).__name__}")
+        return leases
+
+    for line in output.splitlines():
+        parts = line.split()
+        if parts and re.fullmatch(IPV4, parts[0]):
+            leases[parts[-2].lower()] = parts[0]
+    return leases
+
+def get_current_dns(ip, device):
+    client = open_ssh(ip, device["Username"], device["Password"])
     _, stdout, _ = client.exec_command("grep '^nameserver' /etc/resolv.conf | head -1 | awk '{print $2}'")
     current_dns = stdout.read().decode().strip()
     client.close()
     return current_dns
 
-def correct_dns(device):
-    client = paramiko.SSHClient()
-    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    client.connect(hostname=device["Device Address"], port=22, username=device["Username"], password=device["Password"], timeout=15)
+def correct_dns(ip, device):
+    client = open_ssh(ip, device["Username"], device["Password"])
     escaped = RESOLV_CONTENT.replace("'", "'\\''")
-    client.exec_command(f"echo '{escaped}' | sudo tee /etc/resolv.conf > /dev/null")
+    _, stdout, _ = client.exec_command(f"echo '{escaped}' | sudo tee /etc/resolv.conf > /dev/null")
+    stdout.channel.recv_exit_status()
     client.close()
 
 def send_email(subject, body):
@@ -72,7 +115,7 @@ def send_altered_email(name, ip, current_dns, timestamp):
     The system will attempt to automatically correct this configuration.
 
     Best regards,
-    Network Monitoring System Team"""
+    Network Monitoring System"""
     send_email(subject, body)
 
 def send_corrected_email(name, ip, timestamp):
@@ -87,20 +130,20 @@ def send_corrected_email(name, ip, timestamp):
         Time Corrected: {timestamp}
 
     No further action is required at this time.
-    
+
     Best regards,
-    Network Monitoring System Team"""
+    Network Monitoring System"""
     send_email(subject, body)
 
-def create_ticket(device, current_dns, timestamp):
+def create_ticket(device, ip, current_dns, timestamp):
     payload = {
         "title": f"DNS Configuration Altered - {device['Device Name']}",
         "device_id": device["Device ID"],
         "device_name": device["Device Name"],
-        "ip_address": device["Device Address"],
+        "ip_address": ip,
         "issue_type": "DNS Configuration Altered",
         "description": (
-            f"DNS setting on '{device['Device Name']}' was altered. "
+            f"DNS setting on '{device['Device Name']}' at {ip} was altered. "
             f"Detected: {current_dns} | Expected: {EXPECTED_DNS}. "
             f"Detected at {timestamp}."
         ),
@@ -108,79 +151,113 @@ def create_ticket(device, current_dns, timestamp):
         "status": "open",
     }
     headers = {"Authorization": f"Bearer {API_TOKEN}"}
-    resp = requests.post(TICKET_URL, json=payload, headers=headers, timeout=10)
-    return resp
+    return requests.post(TICKET_URL, json=payload, headers=headers, timeout=10)
 
-def update_ticket(ticket_id, timestamp):
-    payload = {
-        "status": "Resolved",
-        "resolved_at": timestamp,
-        "resolution": f"DNS setting automatically corrected to {EXPECTED_DNS}.",
-    }
+def update_ticket(ticket_id):
+    payload = {"status": "resolved"}
     headers = {"Authorization": f"Bearer {API_TOKEN}"}
-    resp = requests.patch(f"{TICKET_URL}/{ticket_id}", json=payload, headers=headers, timeout=10)
-    return resp
+    return requests.patch(f"{TICKET_URL}/{ticket_id}", json=payload, headers=headers, timeout=10)
 
-def main():
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    csv_path = os.path.join(script_dir, CSV_FILE)
-    devices = read_devices(csv_path)
+def open_ticket(device, ip, current_dns, timestamp):
+    try:
+        resp = create_ticket(device, ip, current_dns, timestamp)
+        if resp.status_code in (200, 201):
+            data = resp.json()
+            ticket_id = data.get("id") or data.get("ticket_id")
+            print(f"  [TICKET] Created (ID: {ticket_id})")
+            return ticket_id
+        print(f"  [TICKET] Creation failed: {resp.status_code} {resp.text[:60]}")
+    except Exception as e:
+        print(f"  [TICKET] Error: {e}")
+    return None
 
+def resolve_ticket(ticket_id):
+    if not ticket_id:
+        print("  [TICKET] No ticket ID to update.")
+        return
+    try:
+        resp = update_ticket(ticket_id)
+        if resp.status_code in (200, 204):
+            print(f"  [TICKET] Ticket {ticket_id} updated to resolved.")
+        else:
+            print(f"  [TICKET] Update failed: {resp.status_code} {resp.text[:60]}")
+    except Exception as e:
+        print(f"  [TICKET] Update error: {e}")
+
+def scan_devices(devices, router, alerted):
     targets = [
         d for d in devices
         if d["OS"] == "Ubuntu"
-        and d["Device Address"] not in ("DHCP", "None")
         and d["Username"] != "none"
+        and d["Device Name"] not in NO_CHANGES
     ]
+    leases = get_dhcp_leases(router)
+    scan_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    print(f"Monitoring DNS settings on {len(targets)} device(s)...\n")
+    print(f"\n[{scan_time}] Monitoring DNS settings on {len(targets)} device(s)...\n")
 
     for device in targets:
         name = device["Device Name"]
         ip = device["Device Address"]
-        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        if ip == "DHCP":
+            ip = leases.get(name.lower())
+            if not ip:
+                print(f"--- {name} (no DHCP lease) ---")
+                print("  [SKIP] No DHCP lease found.\n")
+                continue
 
+        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         print(f"--- {name} ({ip}) ---")
         try:
-            current_dns = get_current_dns(device)
+            current_dns = get_current_dns(ip, device)
             print(f"  Current DNS : {current_dns}")
             print(f"  Expected DNS: {EXPECTED_DNS}")
 
-            if current_dns != EXPECTED_DNS:
-                print(f"  [ALERT] DNS mismatch detected!")
+            if current_dns == EXPECTED_DNS:
+                print("  [OK] DNS setting is correct. No action needed.")
+                alerted.pop(name, None)
+                print()
+                continue
+
+            print("  [ALERT] DNS mismatch detected!")
+            if name not in alerted:
                 send_altered_email(name, ip, current_dns, timestamp)
-                print(f"  [EMAIL] DNS Altered Notification sent.")
+                print("  [EMAIL] DNS Altered Notification sent.")
+                alerted[name] = open_ticket(device, ip, current_dns, timestamp)
 
-                ticket_id = None
-                try:
-                    resp = create_ticket(device, current_dns, timestamp)
-                    if resp.status_code in (200, 201):
-                        ticket_id = resp.json().get("id") or resp.json().get("ticket_id")
-                        print(f"[TICKET] Created (ID: {ticket_id})")
-                    else:
-                        print(f"[TICKET] Creation failed: {resp.status_code}")
-                except Exception as e:
-                    print(f"[TICKET] Error: {e}")
+            correct_dns(ip, device)
+            if get_current_dns(ip, device) != EXPECTED_DNS:
+                print("  [WARNING] DNS was not corrected. Will retry on the next scan.\n")
+                continue
+            print(f"  [FIX] DNS corrected to {EXPECTED_DNS}.")
 
-                correct_dns(device)
-                print(f"[FIX] DNS corrected to {EXPECTED_DNS}.")
-
-                corrected_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                send_corrected_email(name, ip, corrected_ts)
-                print(f"[EMAIL] DNS Corrected Notification sent.")
-
-                if ticket_id:
-                    try:
-                        update_ticket(ticket_id, corrected_ts)
-                        print(f"[TICKET] Updated to Resolved.")
-                    except Exception as e:
-                        print(f"[TICKET] Update error: {e}")
-            else:
-                print(f"[OK] DNS setting is correct. No action needed.")
+            corrected_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            send_corrected_email(name, ip, corrected_ts)
+            print("  [EMAIL] DNS Corrected Notification sent.")
+            resolve_ticket(alerted.pop(name))
 
         except Exception as e:
-            print(f"[ERROR] {e}")
+            print(f"  [ERROR] {e}")
         print()
+
+def main():
+    if not API_TOKEN:
+        print("HELPDESK_API_TOKEN is not set. Run: export HELPDESK_API_TOKEN='...'")
+        sys.exit(1)
+
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    csv_path = os.path.join(script_dir, CSV_FILE)
+    devices = read_devices(csv_path)
+    router = next(d for d in devices if d["Device Name"] == ROUTER_NAME)
+    alerted = {}  # device name -> ticket ID for DNS problems not yet fixed
+
+    print(f"Monitoring started. Scanning every {SCAN_INTERVAL} seconds. Press Ctrl+C to stop.")
+    try:
+        while True:
+            scan_devices(devices, router, alerted)
+            time.sleep(SCAN_INTERVAL)
+    except KeyboardInterrupt:
+        print("\nMonitoring stopped.")
 
 if __name__ == "__main__":
     main()
