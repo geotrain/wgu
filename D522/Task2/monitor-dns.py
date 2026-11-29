@@ -39,6 +39,8 @@ NO_CHANGES = ("SMTP", "ROUTER1")
 LEASES_CMD = "/opt/vyatta/bin/vyatta-op-cmd-wrapper show dhcp server leases"
 IPV4 = r"\d+\.\d+\.\d+\.\d+"
 SCAN_INTERVAL = 60  # seconds to wait between scans
+APPROVED_DNS = ("10.10.10.10", "10.10.10.20")
+DNS_CMD = "grep '^nameserver' /etc/resolv.conf; resolvectl status 2>/dev/null | grep -E '^ *DNS Servers:'"
 
 def read_devices(csv_path):
     with open(csv_path, newline="") as f:
@@ -79,10 +81,18 @@ def get_dhcp_leases(router):
 
 def get_current_dns(ip, device):
     client = open_ssh(ip, device["Username"], device["Password"])
-    _, stdout, _ = client.exec_command("grep '^nameserver' /etc/resolv.conf | head -1 | awk '{print $2}'")
-    current_dns = stdout.read().decode().strip()
+    _, stdout, _ = client.exec_command(DNS_CMD)
+    output = stdout.read().decode()
     client.close()
-    return current_dns
+
+    servers = []
+    for address in re.findall(IPV4, output):
+        if not address.startswith("127.") and address not in servers:
+            servers.append(address)
+    return servers
+
+def dns_is_correct(servers):
+    return bool(servers) and all(server in APPROVED_DNS for server in servers)
 
 def correct_dns(ip, device):
     client = open_ssh(ip, device["Username"], device["Password"])
@@ -209,11 +219,12 @@ def scan_devices(devices, router, alerted):
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         print(f"--- {name} ({ip}) ---")
         try:
-            current_dns = get_current_dns(ip, device)
+            servers = get_current_dns(ip, device)
+            current_dns = ", ".join(servers) or "none"
             print(f"  Current DNS : {current_dns}")
-            print(f"  Expected DNS: {EXPECTED_DNS}")
+            print(f"  Expected DNS: {', '.join(APPROVED_DNS)}")
 
-            if current_dns == EXPECTED_DNS:
+            if dns_is_correct(servers):
                 print("  [OK] DNS setting is correct. No action needed.")
                 alerted.pop(name, None)
                 print()
@@ -226,7 +237,7 @@ def scan_devices(devices, router, alerted):
                 alerted[name] = open_ticket(device, ip, current_dns, timestamp)
 
             correct_dns(ip, device)
-            if get_current_dns(ip, device) != EXPECTED_DNS:
+            if not dns_is_correct(get_current_dns(ip, device)):
                 print("  [WARNING] DNS was not corrected. Will retry on the next scan.\n")
                 continue
             print(f"  [FIX] DNS corrected to {EXPECTED_DNS}.")
