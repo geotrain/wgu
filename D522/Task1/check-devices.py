@@ -99,7 +99,7 @@ def get_dns_servers(ip, username, password, os_type):
 
 def classify_dns(servers):
     if not servers:
-        return "UNKNOWN"
+        return "NONE SET"
     if all(server in APPROVED_DNS for server in servers):
         return "OK"
     return "ROGUE"
@@ -120,8 +120,8 @@ def main():
     leases = get_dhcp_leases(router)
 
     print(f"Approved DNS servers: {', '.join(APPROVED_DNS)}\n")
-    print(f"{'Device':<10} {'IP':<16} {'Ping':<8} {'DNS Servers':<28} {'DNS Status'}")
-    print("=" * 78)
+    print(f"{'Device':<10} {'IP':<16} {'Ping':<13} {'DNS Servers':<28} {'DNS Status'}")
+    print("=" * 84)
 
     rogue_devices = []
 
@@ -161,9 +161,9 @@ def main():
                 if dns_status == "ROGUE" and name not in NO_CHANGES:
                     rogue_devices.append((name, ip))
 
-        print(f"{name:<10} {str(ip or 'None'):<16} {ping_status:<8} {dns_text:<28} {dns_status}")
+        print(f"{name:<10} {str(ip or 'None'):<16} {ping_status:<13} {dns_text:<28} {dns_status}")
 
-    print("=" * 78)
+    print("=" * 84)
     if rogue_devices:
         names = ", ".join(name for name, _ in rogue_devices)
         print(f"Devices using an unapproved DNS server: {names}")
