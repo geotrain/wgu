@@ -16,7 +16,8 @@ AFFECTED_FILE = "affected-devices.csv"
 APPROVED_DNS = ("10.10.10.10", "10.10.10.20")
 ROUTER_NAME = "ROUTER1"
 LEASES_CMD = "/opt/vyatta/bin/vyatta-op-cmd-wrapper show dhcp server leases"
-NO_DNS_CHECK = ("SMTP", "ROUTER1")
+NO_CHANGES = ("SMTP", "ROUTER1")
+VYOS_DNS_CMD = "/opt/vyatta/bin/vyatta-op-cmd-wrapper show configuration commands | grep name-server"
 IPV4 = r"\d+\.\d+\.\d+\.\d+"
 
 def read_devices(csv_path):
@@ -75,15 +76,18 @@ def ping_device(ip):
     )
     return result.returncode == 0
 
-def get_dns_servers(ip, username, password):
+def get_dns_servers(ip, username, password, os_type):
     try:
         client = open_ssh(ip, username, password)
     except Exception as e:
         return None, f"SSH failed ({type(e).__name__})"
 
-    output = run_command(client, "resolvectl status 2>/dev/null | grep -E '^ *DNS Servers:'")
-    if not output:
-        output = run_command(client, "grep '^nameserver' /etc/resolv.conf")
+    if os_type == "VyOS":
+        output = run_command(client, VYOS_DNS_CMD)
+    else:
+        output = run_command(client, "resolvectl status 2>/dev/null | grep -E '^ *DNS Servers:'")
+        if not output:
+            output = run_command(client, "grep '^nameserver' /etc/resolv.conf")
     client.close()
 
     servers = []
@@ -121,30 +125,28 @@ def main():
 
         up = ping_device(ip)
         if up is None:
-            ping_status = "UNKNOWN"
+            ping_status = "N/A"
         elif up:
             ping_status = "UP"
         else:
             ping_status = "DOWN"
 
-        can_check = (
-            dev["OS"] == "Ubuntu"
-            and dev["Username"] != "none"
-            and name not in NO_DNS_CHECK
-        )
-
-        if not can_check:
-            dns_text, dns_status = "N/A", "EXCLUDED"
+        if dev["Device Address"] == "DHCP" and not ip:
+            dns_text, dns_status = "N/A", "NO LEASE FOUND"
+        elif up is None:
+            dns_text, dns_status = "N/A", "NO IP ADDRESS"
+        elif dev["Username"] == "none":
+            dns_text, dns_status = "N/A", "NO LOGIN"
         elif not up:
             dns_text, dns_status = "N/A", "HOST NOT REACHABLE"
         else:
-            servers, error = get_dns_servers(ip, dev["Username"], dev["Password"])
+            servers, error = get_dns_servers(ip, dev["Username"], dev["Password"], dev["OS"])
             if error:
-                dns_text, dns_status = error, "UNKNOWN"
+                dns_text, dns_status = "N/A", "SSH UNAVAILABLE"
             else:
-                dns_text = ", ".join(servers) if servers else "none found"
+                dns_text = ", ".join(servers) if servers else "none configured"
                 dns_status = classify_dns(servers)
-                if dns_status == "ROGUE":
+                if dns_status == "ROGUE" and name not in NO_CHANGES:
                     rogue_devices.append((name, ip))
 
         print(f"{name:<10} {str(ip or 'None'):<16} {ping_status:<8} {dns_text:<28} {dns_status}")
