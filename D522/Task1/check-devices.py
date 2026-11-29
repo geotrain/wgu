@@ -15,6 +15,7 @@ logging.getLogger("paramiko").setLevel(logging.CRITICAL)
 
 CSV_FILE = "network-device-list.csv"
 AFFECTED_FILE = "affected-devices.csv"
+STATUS_FILE = "device-status.csv"
 APPROVED_DNS = ("10.10.10.10", "10.10.10.20")
 ROUTER_NAME = "ROUTER1"
 LEASES_CMD = "/opt/vyatta/bin/vyatta-op-cmd-wrapper show dhcp server leases"
@@ -25,6 +26,12 @@ IPV4 = r"\d+\.\d+\.\d+\.\d+"
 def read_devices(csv_path):
     with open(csv_path, newline="") as f:
         return list(csv.DictReader(f))
+
+def save_status(path, rows):
+    with open(path, "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["Device ID", "Device Name", "Device Address", "Ping Status", "DNS Servers", "DNS Status"])
+        writer.writerows(rows)
 
 def save_affected(path, affected):
     with open(path, "w", newline="") as f:
@@ -195,6 +202,7 @@ def main():
     print("=" * 84)
 
     rogue_devices = []
+    status_rows = []
 
     for dev in devices:
         name = dev["Device Name"]
@@ -247,6 +255,7 @@ def main():
                     rogue_devices.append((name, ip))
 
         print(f"{name:<10} {str(ip or 'None'):<16} {ping_status:<13} {dns_text:<28} {dns_status}")
+        status_rows.append([dev["Device ID"], name, str(ip or "None"), ping_status, dns_text, dns_status])
 
     print("=" * 84)
     if rogue_devices:
@@ -255,6 +264,7 @@ def main():
     else:
         print("No devices are using an unapproved DNS server.")
 
+    save_status(os.path.join(script_dir, STATUS_FILE), status_rows)
     save_affected(os.path.join(script_dir, AFFECTED_FILE), rogue_devices)
     print(f"Affected device list saved to {AFFECTED_FILE}")
 
