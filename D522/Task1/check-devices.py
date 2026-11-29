@@ -12,6 +12,7 @@ import paramiko
 logging.getLogger("paramiko").setLevel(logging.CRITICAL)
 
 CSV_FILE = "network-device-list.csv"
+AFFECTED_FILE = "affected-devices.csv"
 APPROVED_DNS = ("10.10.10.10", "10.10.10.20")
 ROUTER_NAME = "ROUTER1"
 LEASES_CMD = "/opt/vyatta/bin/vyatta-op-cmd-wrapper show dhcp server leases"
@@ -21,6 +22,12 @@ IPV4 = r"\d+\.\d+\.\d+\.\d+"
 def read_devices(csv_path):
     with open(csv_path, newline="") as f:
         return list(csv.DictReader(f))
+
+def save_affected(path, affected):
+    with open(path, "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["Device Name", "Device Address"])
+        writer.writerows(affected)
 
 def open_ssh(ip, username, password):
     client = paramiko.SSHClient()
@@ -138,15 +145,19 @@ def main():
                 dns_text = ", ".join(servers) if servers else "none found"
                 dns_status = classify_dns(servers)
                 if dns_status == "ROGUE":
-                    rogue_devices.append(name)
+                    rogue_devices.append((name, ip))
 
         print(f"{name:<10} {str(ip or 'None'):<16} {ping_status:<8} {dns_text:<28} {dns_status}")
 
     print("=" * 78)
     if rogue_devices:
-        print(f"Devices using an unapproved DNS server: {', '.join(rogue_devices)}")
+        names = ", ".join(name for name, _ in rogue_devices)
+        print(f"Devices using an unapproved DNS server: {names}")
     else:
         print("No devices are using an unapproved DNS server.")
+
+    save_affected(os.path.join(script_dir, AFFECTED_FILE), rogue_devices)
+    print(f"Affected device list saved to {AFFECTED_FILE}")
 
 if __name__ == "__main__":
     main()

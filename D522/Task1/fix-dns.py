@@ -3,9 +3,11 @@
 
 import csv
 import os
+import sys
 import paramiko
 
 CSV_FILE = "network-device-list.csv"
+AFFECTED_FILE = "affected-devices.csv"
 
 CORRECT_DNS = "10.10.10.10"
 FALLBACK_DNS = "10.10.10.20"
@@ -51,12 +53,17 @@ def main():
     csv_path = os.path.join(script_dir, CSV_FILE)
     devices = read_devices(csv_path)
 
-    targets = [
-        d for d in devices
-        if d["OS"] == "Ubuntu"
-        and d["Device Address"] not in ("DHCP", "None")
-        and d["Username"] != "none"
-    ]
+    affected_path = os.path.join(script_dir, AFFECTED_FILE)
+    if not os.path.exists(affected_path):
+        print(f"[ERROR] {AFFECTED_FILE} not found. Run check-devices.py first.")
+        sys.exit(1)
+
+    affected = {a["Device Name"]: a["Device Address"] for a in read_devices(affected_path)}
+    targets = []
+    for d in devices:
+        if d["Device Name"] in affected:
+            d["Device Address"] = affected[d["Device Name"]]
+            targets.append(d)
 
     print(f"Correcting DNS settings on {len(targets)} device(s)...\n")
 
