@@ -162,11 +162,11 @@ def main():
             servers, error = get_dns_servers(ip, dev["Username"], dev["Password"], dev["OS"])
             if error:
                 ssh_open = tcp_port_open(ip, 22)
-                smtp_open = tcp_port_open(ip, 25)
+                smtp_open = tcp_port_open(ip, 1025)
                 dns_text = "N/A"
                 dns_status = (
-                    f"NO SSH (port 22 {'open' if ssh_open else 'closed'}, "
-                    f"SMTP 25 {'open' if smtp_open else 'closed'})"
+                    f"NO SSH (22 {'open' if ssh_open else 'closed'}); "
+                    f"SMTP 1025 {'open' if smtp_open else 'closed'}"
                 )
             else:
                 dns_text = ", ".join(servers) if servers else "none configured"
