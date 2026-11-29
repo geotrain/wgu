@@ -98,6 +98,31 @@ def get_dns_servers(ip, username, password, os_type):
             servers.append(address)
     return servers, None
 
+def get_container_dns(name):
+    # SMTP is a Docker container with no SSH, so read its resolv.conf through docker
+    try:
+        found = subprocess.run(
+            ["docker", "ps", "--filter", f"name=GNS3.{name}", "--format", "{{.ID}}"],
+            capture_output=True, text=True, timeout=10,
+        )
+        container_id = found.stdout.split()[0] if found.stdout.split() else None
+        if not container_id:
+            return None, "CONTAINER NOT FOUND"
+        result = subprocess.run(
+            ["docker", "exec", container_id, "cat", "/etc/resolv.conf"],
+            capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None, "DOCKER UNAVAILABLE"
+
+    servers = []
+    for line in result.stdout.splitlines():
+        if line.strip().startswith("nameserver"):
+            for address in re.findall(IPV4, line):
+                if not address.startswith("127.") and address not in servers:
+                    servers.append(address)
+    return servers, None
+
 def classify_dns(servers):
     if not servers:
         return "NONE SET"
@@ -205,6 +230,8 @@ def main():
             dns_text, dns_status = "N/A", "HOST NOT REACHABLE"
         else:
             servers, error = get_dns_servers(ip, dev["Username"], dev["Password"], dev["OS"])
+            if error:
+                servers, error = get_container_dns(name)
             if error:
                 ssh_open = tcp_port_open(ip, 22)
                 smtp_open = tcp_port_open(ip, 1025)
