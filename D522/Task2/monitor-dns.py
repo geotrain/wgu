@@ -15,7 +15,6 @@ from email.mime.text import MIMEText
 import paramiko
 import requests
 
-# Keep paramiko's internal tracebacks out of the terminal output
 logging.getLogger("paramiko").setLevel(logging.CRITICAL)
 
 CSV_FILE = "network-devices.csv"
@@ -38,7 +37,7 @@ ROUTER_NAME = "ROUTER1"
 NO_CHANGES = ("SMTP", "ROUTER1")
 LEASES_CMD = "/opt/vyatta/bin/vyatta-op-cmd-wrapper show dhcp server leases"
 IPV4 = r"\d+\.\d+\.\d+\.\d+"
-SCAN_INTERVAL = 60  # seconds to wait between scans
+SCAN_INTERVAL = 60
 APPROVED_DNS = ("10.10.10.10", "10.10.10.20")
 DNS_CMD = "grep '^nameserver' /etc/resolv.conf; resolvectl status 2>/dev/null | grep -E '^ *DNS Servers:'"
 
@@ -260,7 +259,7 @@ def main():
     csv_path = os.path.join(script_dir, CSV_FILE)
     devices = read_devices(csv_path)
     router = next(d for d in devices if d["Device Name"] == ROUTER_NAME)
-    alerted = {}  # device name -> ticket ID for DNS problems not yet fixed
+    alerted = {}
 
     print(f"Monitoring started. Scanning every {SCAN_INTERVAL} seconds. Press Ctrl+C to stop.")
     try:

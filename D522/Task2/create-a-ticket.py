@@ -13,7 +13,6 @@ from datetime import datetime
 import paramiko
 import requests
 
-# Keep paramiko's internal tracebacks out of the terminal output
 logging.getLogger("paramiko").setLevel(logging.CRITICAL)
 
 CSV_FILE = "network-devices.csv"
@@ -23,7 +22,7 @@ ISSUE_TYPE = "Device Unavailable"
 ROUTER_NAME = "ROUTER1"
 LEASES_CMD = "/opt/vyatta/bin/vyatta-op-cmd-wrapper show dhcp server leases"
 IPV4 = r"\d+\.\d+\.\d+\.\d+"
-SCAN_INTERVAL = 60  # seconds to wait between scans
+SCAN_INTERVAL = 60
 
 def read_devices(csv_path):
     with open(csv_path, newline="") as f:

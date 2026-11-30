@@ -10,7 +10,6 @@ from datetime import datetime
 
 import paramiko
 
-# Keep paramiko's internal tracebacks out of the terminal output
 logging.getLogger("paramiko").setLevel(logging.CRITICAL)
 
 CSV_FILE  = "network-devices.csv"
@@ -22,7 +21,7 @@ NO_CHANGES = ("SMTP", "ROUTER1")
 LEASES_CMD = "/opt/vyatta/bin/vyatta-op-cmd-wrapper show dhcp server leases"
 DNS_CMD = "grep '^nameserver' /etc/resolv.conf; resolvectl status 2>/dev/null | grep -E '^ *DNS Servers:'"
 IPV4 = r"\d+\.\d+\.\d+\.\d+"
-SCAN_INTERVAL = 60  # seconds to wait between scans
+SCAN_INTERVAL = 60
 
 def read_devices(csv_path):
     with open(csv_path, newline="") as f:

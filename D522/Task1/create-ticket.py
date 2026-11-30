@@ -17,7 +17,6 @@ def read_devices(csv_path):
         return list(csv.DictReader(f))
 
 def get_issue_type(dns_status):
-    # The issue type comes from the DNS result that check-devices.py recorded for the device
     if dns_status == "ROGUE":
         return "DNS Compromise"
     if dns_status == "OK":
@@ -29,7 +28,6 @@ def get_issue_type(dns_status):
 def create_ticket(device, issue_type):
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     compromised = issue_type == "DNS Compromise"
-    # The API only stores title, description, status and priority, so the device details go in the text
     payload = {
         "title": f"{issue_type} - {device['Device Name']} ({device['Ping Status']})",
         "description": (

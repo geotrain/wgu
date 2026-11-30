@@ -10,7 +10,6 @@ import subprocess
 import time
 import paramiko
 
-# Keep paramiko's internal tracebacks out of the terminal output
 logging.getLogger("paramiko").setLevel(logging.CRITICAL)
 
 CSV_FILE = "network-device-list.csv"
@@ -106,7 +105,6 @@ def get_dns_servers(ip, username, password, os_type):
     return servers, None
 
 def get_container_dns(name):
-    # SMTP is a Docker container with no SSH, so read its resolv.conf through docker
     try:
         found = subprocess.run(
             ["docker", "ps", "--filter", f"name=GNS3.{name}", "--format", "{{.ID}}"],
